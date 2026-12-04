@@ -1,6 +1,6 @@
 {:paths ["src"]
- :deps {org.clojure/clojure {:mvn/version "1.12.6"}}
+ :deps {org.clojure/clojure {:mvn/version "1.12.0"}}
  :aliases {:example {:extra-paths ["examples"]
-                     :main-opts ["-m" "demo.main"]}} 
-           :dev {:extra-paths ["examples"]}
+                     :main-opts ["-m" "demo.main"]}
+           :test {:extra-paths ["test"]}}
  }
