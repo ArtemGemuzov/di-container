@@ -1,59 +1,88 @@
 (ns di.core
-  (:require [clojure.string :as str]))
+  (:import [clojure.lang Reflector]))
 
-(defn component [{:keys [type provides inject] :or {inject {}}}]
-  ; Проверка компонента и единообразие параметров, чтобы
-  ; если вдруг добавим что-то (например синглтоны), то не менять весь main 
-  {:pre [(some? type) (some? provides) (map? inject)]}
+(defn- record-fields
+  "Возвращает множество полей записи defrecord"
+  [^Class record-class]
+  (when-let [basis (Reflector/invokeStaticMethod record-class "getBasis" (object-array 0))]
+    (set (map keyword basis))))
+
+(defn component
+  "Создаёт и валидирует описание компонента"
+  [{:keys [type provides inject] :or {inject {}}}]
+  (when (nil? type)
+    (throw (ex-info "Component :type is required"
+                    {:expected :non-nil
+                     :actual nil
+                     :field :type})))
+  (when (nil? provides)
+    (throw (ex-info "Component :provides is required"
+                    {:expected :non-nil
+                     :actual nil
+                     :field :provides})))
+  (when-not (map? inject)
+    (throw (ex-info "Component :inject must be a map"
+                    {:expected 'clojure.lang.IPersistentMap
+                     :actual (clojure.core/type inject)
+                     :value inject})))
+  (when-let [allowed-fields (record-fields type)]
+    (let [invalid-keys (remove allowed-fields (keys inject))]
+      (when (seq invalid-keys)
+        (throw (ex-info "Invalid :inject keys for record type"
+                        {:type type
+                         :expected-fields allowed-fields
+                         :invalid-keys (vec invalid-keys)})))))
   {:type type
    :provides provides
    :inject inject})
 
-(defn registry [components]
-  (into {}
-        (map (fn [{:keys [provides] :as comp}]
-               [provides comp]))
-        components))
+(defn registry
+  "Собирает реестр компонентов по ключу :provides"
+  [components]
+  (reduce (fn [acc {:keys [provides] :as spec}]
+            (when (contains? acc provides)
+              (throw (ex-info (str "Duplicate component registration for: " provides)
+                              {:provides provides})))
+            (assoc acc provides spec))
+          {}
+          components))
 
-(defn create-container [reg]
-  {:providers reg})
+(defn create-container
+  "Создаёт контейнер на основе реестра компонентов"
+  [registry]
+  {:providers registry})
 
-(defn- create-object [^Class record-class deps-map]
-  ; Создание объекта
-  (let [full-name (.getName record-class)
-        last-dot (.lastIndexOf full-name ".")
-        pkg-name (subs full-name 0 last-dot)
-        simple-name (subs full-name (inc last-dot))
-        clj-ns (-> pkg-name
-                   (str/replace "_" "-")
-                   symbol)
-        _ (require clj-ns)
-        factory-sym (symbol (name clj-ns) (str "map->" simple-name))
-        factory-fn (or (resolve factory-sym)
-                       (throw (ex-info (str "Factory function not found: " factory-sym)
-                                       {:type record-class
-                                        :factory factory-sym})))]
-    (factory-fn deps-map)))
+(defn- create-object
+  "Создаёт экземпляр defrecord через статический метод create"
+  [^Class record-class deps-map]
+  (Reflector/invokeStaticMethod record-class "create" (object-array [deps-map])))
 
 (defn resolve-component
-  ; Сборка экземпляра компонента по ключу component-key,
-  ; рекурсивно подставляя зависимости и проверяя наличие циклов.
-  ([container component-key]
-   (resolve-component container component-key #{}))
-  ([{:keys [providers] :as container} component-key visiting]
-   (when (contains? visiting component-key)
-     (throw (ex-info (str "Circular dependency detected for: " component-key)
-                     {:component component-key
-                      :chain (conj visiting component-key)})))
-   (let [spec (or (get providers component-key)
-                  (throw (ex-info (str "No component registered for: " component-key)
-                                  {:component component-key
-                                   :available (keys providers)})))
-         next-visiting (conj visiting component-key)
-         resolved-deps (into {}
-                             (map (fn [[field-k dep-k]]
-                                    [field-k (resolve-component container
-                                                                dep-k
-                                                                next-visiting)]))
-                             (:inject spec))]
-     (create-object (:type spec) resolved-deps))))
+  "Собирает экземпляр компонента по ключу component-key,
+   рекурсивно подставляя зависимости и проверяя наличие циклов"
+  [{:keys [providers] :as container} component-key]
+  (letfn [(in-path? [path k]
+            (some #(= % k) path))
+          (cycle-slice [path k]
+            (let [idx (.indexOf ^java.util.List (vec path) k)]
+              (if (neg? idx)
+                (conj (vec path) k)
+                (conj (subvec (vec path) idx) k))))
+          (resolve-step [key visiting]
+            (when (in-path? visiting key)
+              (let [chain (cycle-slice visiting key)]
+                (throw (ex-info (str "Circular dependency detected for: " key)
+                                {:component key
+                                 :chain chain
+                                 :cycle chain}))))
+            (let [spec (or (get providers key)
+                           (throw (ex-info (str "No component registered for: " key)
+                                           {:component key
+                                            :available (keys providers)})))
+                  next-visiting (conj visiting key)
+                  resolved-deps (into {}
+                                      (map (fn [[field-k dep-k]]
+                                             [field-k (resolve-step dep-k next-visiting)]))
+                                      (:inject spec))]
+              (create-object (:type spec) resolved-deps)))]
+    (resolve-step component-key [])))
