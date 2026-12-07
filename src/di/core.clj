@@ -16,8 +16,7 @@
     (set (map keyword basis))))
 
 (defn- validate-component-args!
-  "Проверяет обязательные параметры, тип defrecord и корректность карты :inject"
-  [type provides inject]
+  [type provides inject scope]
   (when-not (record-class? type)
     (throw (ex-info "Component :type must be a defrecord class"
                     {:field :type
@@ -34,6 +33,11 @@
                      :expected 'clojure.lang.IPersistentMap
                      :actual (clojure.core/type inject)
                      :value inject})))
+  (when-not (contains? #{:transient :singleton} scope)
+    (throw (ex-info "Component :scope must be :transient or :singleton"
+                    {:field :scope
+                     :expected #{:transient :singleton}
+                     :actual scope})))
   (let [allowed-fields (record-fields type)
         invalid-keys (remove allowed-fields (keys inject))]
     (when (seq invalid-keys)
@@ -44,12 +48,14 @@
 
 (defn component
   "Создаёт и валидирует описание компонента
-   Принимает карту с ключами :type, :provides и опциональным :inject (по умолчанию {})"
-  [{:keys [type provides inject] :or {inject {}}}]
-  (validate-component-args! type provides inject)
+   Обязательные ключи: :type и :provides
+   По умолчанию :inject равен {}, а :scope равен :transient"
+  [{:keys [type provides inject scope] :or {inject {} scope :transient}}]
+  (validate-component-args! type provides inject scope)
   {:type type
    :provides provides
-   :inject inject})
+   :inject inject
+   :scope scope})
 
 (defn registry
   "Собирает реестр компонентов по ключу :provides
@@ -66,7 +72,8 @@
 (defn create-container
   "Создаёт контейнер на основе реестра компонентов"
   [registry]
-  {:providers registry})
+  {:providers registry
+   :singletons (atom {})})
 
 (defn- create-object
   "Создаёт экземпляр defrecord через статический метод create"
@@ -93,25 +100,41 @@
     :else (str k)))
 
 (defn- resolve-with-path
-  [providers component-key path]
+  [{:keys [providers singletons] :as container} component-key path]
   (when-let [cycle-chain (find-cycle-chain path component-key)]
     (let [chain-str (str/join " -> " (map format-key cycle-chain))]
       (throw (ex-info (str "Circular dependency detected: " chain-str)
                       {:component component-key
                        :chain cycle-chain}))))
-  (let [spec (or (get providers component-key)
-                 (throw (ex-info (str "No component registered for: " (format-key component-key))
-                                 {:component component-key
-                                  :available (keys providers)})))
-        next-path (conj path component-key)
-        resolved-deps (into {}
-                            (map (fn [[field dep]]
-                                   [field (resolve-with-path providers dep next-path)]))
-                            (:inject spec))]
-    (create-object (:type spec) resolved-deps)))
+  (let [{:keys [type inject scope] :or {scope :transient}}
+        (or (get providers component-key)
+            (throw (ex-info (str "No component registered for: " (format-key component-key))
+                            {:component component-key
+                             :available (keys providers)})))]
+    (letfn [(build-component []
+              (let [next-path (conj path component-key)
+                    resolved-deps (into {}
+                                        (map (fn [[field dep]]
+                                               [field (resolve-with-path container dep next-path)]))
+                                        inject)]
+                (create-object type resolved-deps)))]
+      (condp = scope
+        :transient
+        (build-component)
+
+        :singleton
+        (or (get @singletons component-key)
+            (locking singletons
+              (or (get @singletons component-key)
+                  (let [instance (build-component)]
+                    (swap! singletons assoc component-key instance)
+                    instance))))
+
+        (throw (ex-info "Unsupported component :scope"
+                        {:component component-key
+                         :scope scope}))))))
 
 (defn resolve-component
-  "Собирает свежий экземпляр компонента по ключу component-key,
-   рекурсивно подставляя зависимости и проверяя наличие циклических зависимостей"
-  [{:keys [providers]} component-key]
-  (resolve-with-path providers component-key []))
+  "Разрешает компонент и его зависимости с учётом :scope каждой регистрации"
+  [container component-key]
+  (resolve-with-path container component-key []))
