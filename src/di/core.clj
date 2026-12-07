@@ -1,28 +1,28 @@
 (ns di.core
   (:require [clojure.string :as str])
-  (:import [clojure.lang Reflector]))
+  (:import [clojure.lang IRecord Reflector]))
+
+(defn- record-class?
+  [x]
+  (and (class? x)
+       (.isAssignableFrom IRecord ^Class x)))
 
 (defn- record-fields
-  "Возвращает множество полей записи defrecord,
-   либо nil, если у класса нет статического метода getBasis"
+  "Возвращает множество полей записи defrecord"
   [^Class record-class]
-  (when (instance? Class record-class)
-    (try
-      (when-let [basis (Reflector/invokeStaticMethod record-class
-                                                     "getBasis"
-                                                     (object-array 0))]
-        (set (map keyword basis)))
-      (catch IllegalArgumentException _
-        nil))))
+  (let [basis (Reflector/invokeStaticMethod record-class
+                                            "getBasis"
+                                            (object-array 0))]
+    (set (map keyword basis))))
 
 (defn- validate-component-args!
-  "Проверяет обязательные параметры и корректность карты :inject"
+  "Проверяет обязательные параметры, тип defrecord и корректность карты :inject"
   [type provides inject]
-  (when (nil? type)
-    (throw (ex-info "Component :type is required"
+  (when-not (record-class? type)
+    (throw (ex-info "Component :type must be a defrecord class"
                     {:field :type
-                     :expected :non-nil
-                     :actual nil})))
+                     :expected IRecord
+                     :actual type})))
   (when (nil? provides)
     (throw (ex-info "Component :provides is required"
                     {:field :provides
@@ -34,13 +34,13 @@
                      :expected 'clojure.lang.IPersistentMap
                      :actual (clojure.core/type inject)
                      :value inject})))
-  (when-let [allowed-fields (record-fields type)]
-    (let [invalid-keys (remove allowed-fields (keys inject))]
-      (when (seq invalid-keys)
-        (throw (ex-info "Invalid :inject keys for record type"
-                        {:type type
-                         :expected-fields allowed-fields
-                         :invalid-keys (vec invalid-keys)}))))))
+  (let [allowed-fields (record-fields type)
+        invalid-keys (remove allowed-fields (keys inject))]
+    (when (seq invalid-keys)
+      (throw (ex-info "Invalid :inject keys for record type"
+                      {:type type
+                       :expected-fields allowed-fields
+                       :invalid-keys (vec invalid-keys)})))))
 
 (defn component
   "Создаёт и валидирует описание компонента
@@ -89,6 +89,7 @@
   (cond
     (instance? clojure.lang.Named k) (name k)
     (class? k) (.getName ^Class k)
+    (and (map? k) (:var k)) (str (:var k))
     :else (str k)))
 
 (defn- resolve-with-path
