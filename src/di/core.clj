@@ -84,15 +84,22 @@
         (= (nth path idx) target-key) (conj (subvec path idx) target-key)
         :else (recur (inc idx))))))
 
+(defn- format-key
+  [k]
+  (cond
+    (instance? clojure.lang.Named k) (name k)
+    (class? k) (.getName ^Class k)
+    :else (str k)))
+
 (defn- resolve-with-path
   [providers component-key path]
   (when-let [cycle-chain (find-cycle-chain path component-key)]
-    (let [chain-str (str/join " -> " (map name cycle-chain))]
+    (let [chain-str (str/join " -> " (map format-key cycle-chain))]
       (throw (ex-info (str "Circular dependency detected: " chain-str)
                       {:component component-key
                        :chain cycle-chain}))))
   (let [spec (or (get providers component-key)
-                 (throw (ex-info (str "No component registered for: " component-key)
+                 (throw (ex-info (str "No component registered for: " (format-key component-key))
                                  {:component component-key
                                   :available (keys providers)})))
         next-path (conj path component-key)
