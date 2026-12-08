@@ -3,9 +3,9 @@
   (:import [clojure.lang IRecord Reflector]))
 
 (defn- record-class?
-  [x]
-  (and (class? x)
-       (.isAssignableFrom IRecord ^Class x)))
+  [candidate]
+  (and (class? candidate)
+       (.isAssignableFrom IRecord ^Class candidate)))
 
 (defn- record-fields
   "Возвращает множество полей записи defrecord"
@@ -92,12 +92,12 @@
         :else (recur (inc idx))))))
 
 (defn- format-key
-  [k]
+  [component-key]
   (cond
-    (instance? clojure.lang.Named k) (name k)
-    (class? k) (.getName ^Class k)
-    (and (map? k) (:var k)) (str (:var k))
-    :else (str k)))
+    (instance? clojure.lang.Named component-key) (name component-key)
+    (class? component-key) (.getName ^Class component-key)
+    (and (map? component-key) (:var component-key)) (str (:var component-key))
+    :else (str component-key)))
 
 (defn- resolve-with-path
   [{:keys [providers singletons] :as container} component-key path]
