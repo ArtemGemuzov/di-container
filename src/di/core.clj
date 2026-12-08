@@ -94,7 +94,6 @@
 (defn- format-key
   [component-key]
   (cond
-    (instance? clojure.lang.Named component-key) (name component-key)
     (class? component-key) (.getName ^Class component-key)
     (and (map? component-key) (:var component-key)) (str (:var component-key))
     :else (str component-key)))
@@ -105,7 +104,8 @@
     (let [chain-str (str/join " -> " (map format-key cycle-chain))]
       (throw (ex-info (str "Circular dependency detected: " chain-str)
                       {:component component-key
-                       :chain cycle-chain}))))
+                       :chain cycle-chain
+                       :resolution-path (conj path component-key)}))))
   (let [{:keys [type inject scope] :or {scope :transient}}
         (or (get providers component-key)
             (throw (ex-info (str "No component registered for: " (format-key component-key))

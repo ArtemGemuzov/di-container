@@ -175,6 +175,30 @@
                             #"Circular dependency detected"
                             (di/resolve-component proto-cycle-container TestApp)))))
 
+  (testing "Показывает namespace ключей в цикле и сохраняет полный путь"
+    (let [container (-> [(di/component {:type DummyRepo
+                                        :provides :app
+                                        :inject {:logger :auth/service}})
+                         (di/component {:type CycleA
+                                        :provides :auth/service
+                                        :inject {:b :billing/service}})
+                         (di/component {:type CycleB
+                                        :provides :billing/service
+                                        :inject {:a :auth/service}})]
+                        di/registry
+                        di/create-container)
+          error (try
+                  (di/resolve-component container :app)
+                  nil
+                  (catch clojure.lang.ExceptionInfo error
+                    error))]
+      (is (= "Circular dependency detected: :auth/service -> :billing/service -> :auth/service"
+             (some-> error ex-message)))
+      (is (= {:component :auth/service
+              :chain [:auth/service :billing/service :auth/service]
+              :resolution-path [:app :auth/service :billing/service :auth/service]}
+             (some-> error ex-data)))))
+
   (testing "Переиспользует singleton в пределах одного ключа и контейнера"
     (let [registry (di/registry [(di/component {:type DummyLogger :provides :logger :scope :singleton})
                                  (di/component {:type DummyLogger :provides :other-logger :scope :singleton})
