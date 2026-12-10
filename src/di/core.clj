@@ -143,11 +143,12 @@
 
       :singleton
       (or (get @singletons component-key)
-          (locking (get singleton-locks component-key)
-            (or (get @singletons component-key)
-                (let [instance (build-component container spec)]
-                  (swap! singletons assoc component-key instance)
-                  instance))))
+          (let [singleton-lock (get singleton-locks component-key)]
+            (locking singleton-lock
+              (or (get @singletons component-key)
+                  (let [instance (build-component container spec)]
+                    (swap! singletons assoc component-key instance)
+                    instance)))))
 
       (throw (ex-info "Unsupported component :scope"
                       {:component component-key
