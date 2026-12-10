@@ -1,4 +1,4 @@
 (ns demo.application)
 
 (defprotocol IApplication
-  (run [app]))
+  (run [app request]))
