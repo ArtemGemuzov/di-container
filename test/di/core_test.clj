@@ -1,6 +1,7 @@
 (ns di.core-test
   (:require [clojure.test :refer [deftest is testing]]
-            [di.core :as di]))
+            [di.core :as di])
+  (:import [java.util.concurrent CountDownLatch TimeUnit]))
 
 (defprotocol TestLogger
   (test-log [this msg]))
@@ -138,6 +139,28 @@
         (= Thread$State/BLOCKED (.getState thread)) true
         (>= (System/nanoTime) deadline) false
         :else (do (Thread/sleep 1) (recur))))))
+
+(deftest independent-singletons-build-in-parallel-test
+  (let [container (-> [(di/component {:type DummyLogger :provides :a :scope :singleton})
+                       (di/component {:type DummyLogger :provides :b :scope :singleton})]
+                      di/registry
+                      di/create-container)
+        create-object @#'di.core/create-object
+        started (CountDownLatch. 2)
+        finish (promise)]
+    (with-redefs [di.core/create-object (fn [type deps]
+                                         (.countDown started)
+                                         @finish
+                                         (create-object type deps))]
+      (let [a (future (di/resolve-component container :a))
+            b (future (di/resolve-component container :b))]
+        (try
+          (is (.await started 5 TimeUnit/SECONDS)
+              "Оба конструктора должны начать работу до завершения любого из них")
+          (finally
+            (deliver finish true)))
+        (is (instance? DummyLogger (deref a 5000 nil)))
+        (is (instance? DummyLogger (deref b 5000 nil)))))))
 
 (deftest resolve-component-test
   (testing "Собирает цепочку зависимостей из нескольких уровней"

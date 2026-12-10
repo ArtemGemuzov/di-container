@@ -109,6 +109,9 @@
   [registry]
   (validate-acyclic! registry)
   {:providers registry
+   :singleton-locks (into {} (for [[component-key spec] registry
+                                   :when (= :singleton (:scope spec))]
+                               [component-key (Object.)]))
    :singletons (atom {})})
 
 (defn- create-object
@@ -128,7 +131,7 @@
 
 (defn resolve-component
   "Разрешает компонент и его зависимости с учётом :scope каждой регистрации"
-  [{:keys [providers singletons] :as container} component-key]
+  [{:keys [providers singletons singleton-locks] :as container} component-key]
   (let [{:keys [scope] :or {scope :transient} :as spec}
         (or (get providers component-key)
             (throw (ex-info (str "No component registered for: " (format-key component-key))
@@ -140,7 +143,7 @@
 
       :singleton
       (or (get @singletons component-key)
-          (locking singletons
+          (locking (get singleton-locks component-key)
             (or (get @singletons component-key)
                 (let [instance (build-component container spec)]
                   (swap! singletons assoc component-key instance)
