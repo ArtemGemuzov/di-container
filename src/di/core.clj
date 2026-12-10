@@ -98,6 +98,16 @@
     (and (map? component-key) (:var component-key)) (str (:var component-key))
     :else (str component-key)))
 
+(declare resolve-with-path)
+
+(defn- build-component
+  [container {:keys [type inject]} path]
+  (let [resolved-deps (into {}
+                            (map (fn [[field dep]]
+                                   [field (resolve-with-path container dep path)]))
+                            inject)]
+    (create-object type resolved-deps)))
+
 (defn- resolve-with-path
   [{:keys [providers singletons] :as container} component-key path]
   (when-let [cycle-chain (find-cycle-chain path component-key)]
@@ -106,33 +116,27 @@
                       {:component component-key
                        :chain cycle-chain
                        :resolution-path (conj path component-key)}))))
-  (let [{:keys [type inject scope] :or {scope :transient}}
+  (let [{:keys [scope] :or {scope :transient} :as spec}
         (or (get providers component-key)
             (throw (ex-info (str "No component registered for: " (format-key component-key))
                             {:component component-key
-                             :available (keys providers)})))]
-    (letfn [(build-component []
-              (let [next-path (conj path component-key)
-                    resolved-deps (into {}
-                                        (map (fn [[field dep]]
-                                               [field (resolve-with-path container dep next-path)]))
-                                        inject)]
-                (create-object type resolved-deps)))]
-      (condp = scope
-        :transient
-        (build-component)
+                             :available (keys providers)})))
+        next-path (conj path component-key)]
+    (condp = scope
+      :transient
+      (build-component container spec next-path)
 
-        :singleton
-        (or (get @singletons component-key)
-            (locking singletons
-              (or (get @singletons component-key)
-                  (let [instance (build-component)]
-                    (swap! singletons assoc component-key instance)
-                    instance))))
+      :singleton
+      (or (get @singletons component-key)
+          (locking singletons
+            (or (get @singletons component-key)
+                (let [instance (build-component container spec next-path)]
+                  (swap! singletons assoc component-key instance)
+                  instance))))
 
-        (throw (ex-info "Unsupported component :scope"
-                        {:component component-key
-                         :scope scope}))))))
+      (throw (ex-info "Unsupported component :scope"
+                      {:component component-key
+                       :scope scope})))))
 
 (defn resolve-component
   "Разрешает компонент и его зависимости с учётом :scope каждой регистрации"
