@@ -69,9 +69,45 @@
           {}
           components))
 
-(defn create-container
-  "Создаёт контейнер на основе реестра компонентов"
+(defn- format-key
+  [component-key]
+  (cond
+    (class? component-key) (.getName ^Class component-key)
+    (and (map? component-key) (:var component-key)) (str (:var component-key))
+    :else (str component-key)))
+
+(defn- throw-cycle-error!
+  [path component-key]
+  (let [full-path (conj path component-key)
+        chain (vec (drop-while #(not= % component-key) full-path))]
+    (throw (ex-info (str "Circular dependency detected: " (str/join " -> " (map format-key chain)))
+                    {:component component-key
+                     :chain chain
+                     :resolution-path full-path}))))
+
+(defn- validate-acyclic!
   [registry]
+  (letfn [(visit [path states component-key]
+            (case (get states component-key)
+              :checked states
+              :visiting (throw-cycle-error! path component-key)
+              (let [deps (vals (get-in registry [component-key :inject]))
+                    next-path (conj path component-key)
+                    active (assoc states component-key :visiting)
+                    after-deps (reduce (fn [states dependency]
+                                         (visit next-path states dependency))
+                                       active
+                                       deps)]
+                (assoc after-deps component-key :checked))))]
+    (reduce (fn [states component-key]
+              (visit [] states component-key))
+            {}
+            (keys registry))))
+
+(defn create-container
+  "Проверяет реестр на циклические зависимости и создаёт контейнер"
+  [registry]
+  (validate-acyclic! registry)
   {:providers registry
    :singletons (atom {})})
 
@@ -80,65 +116,36 @@
   [^Class record-class deps-map]
   (Reflector/invokeStaticMethod record-class "create" (object-array [deps-map])))
 
-(defn- find-cycle-chain
-  "Если target-key уже присутствует в векторе пути path, возвращает вектор цикла
-   от первого вхождения target-key до повторного. Иначе возвращает nil"
-  [path target-key]
-  (let [len (count path)]
-    (loop [idx 0]
-      (cond
-        (>= idx len) nil
-        (= (nth path idx) target-key) (conj (subvec path idx) target-key)
-        :else (recur (inc idx))))))
-
-(defn- format-key
-  [component-key]
-  (cond
-    (class? component-key) (.getName ^Class component-key)
-    (and (map? component-key) (:var component-key)) (str (:var component-key))
-    :else (str component-key)))
-
-(declare resolve-with-path)
+(declare resolve-component)
 
 (defn- build-component
-  [container {:keys [type inject]} path]
+  [container {:keys [type inject]}]
   (let [resolved-deps (into {}
                             (map (fn [[field dep]]
-                                   [field (resolve-with-path container dep path)]))
+                                   [field (resolve-component container dep)]))
                             inject)]
     (create-object type resolved-deps)))
 
-(defn- resolve-with-path
-  [{:keys [providers singletons] :as container} component-key path]
-  (when-let [cycle-chain (find-cycle-chain path component-key)]
-    (let [chain-str (str/join " -> " (map format-key cycle-chain))]
-      (throw (ex-info (str "Circular dependency detected: " chain-str)
-                      {:component component-key
-                       :chain cycle-chain
-                       :resolution-path (conj path component-key)}))))
+(defn resolve-component
+  "Разрешает компонент и его зависимости с учётом :scope каждой регистрации"
+  [{:keys [providers singletons] :as container} component-key]
   (let [{:keys [scope] :or {scope :transient} :as spec}
         (or (get providers component-key)
             (throw (ex-info (str "No component registered for: " (format-key component-key))
                             {:component component-key
-                             :available (keys providers)})))
-        next-path (conj path component-key)]
+                             :available (keys providers)})))]
     (condp = scope
       :transient
-      (build-component container spec next-path)
+      (build-component container spec)
 
       :singleton
       (or (get @singletons component-key)
           (locking singletons
             (or (get @singletons component-key)
-                (let [instance (build-component container spec next-path)]
+                (let [instance (build-component container spec)]
                   (swap! singletons assoc component-key instance)
                   instance))))
 
       (throw (ex-info "Unsupported component :scope"
                       {:component component-key
                        :scope scope})))))
-
-(defn resolve-component
-  "Разрешает компонент и его зависимости с учётом :scope каждой регистрации"
-  [container component-key]
-  (resolve-with-path container component-key []))

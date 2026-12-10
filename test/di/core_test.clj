@@ -87,6 +87,50 @@
                             #"Duplicate component registration"
                             (di/registry [c1 c2]))))))
 
+(deftest create-container-cycle-test
+  (testing "Обнаруживает цикл в отдельной ветви реестра при создании контейнера"
+    (let [registry (di/registry [(di/component {:type DummyLogger :provides :logger})
+                                 (di/component {:type CycleA :provides :a :inject {:b :b} :scope :singleton})
+                                 (di/component {:type CycleB :provides :b :inject {:a :a}})])]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"Circular dependency detected"
+                            (di/create-container registry)))))
+
+  (testing "Обнаруживает зависимость компонента от самого себя"
+    (let [registry (di/registry [(di/component {:type SelfCycle :provides :s :inject {:self :s}})])]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"Circular dependency detected: :s -> :s"
+                            (di/create-container registry)))))
+
+  (testing "Обнаруживает цикл с ключами-протоколами"
+    (let [registry (di/registry [(di/component {:type ProtoCycleA :provides TestLogger :inject {:b TestApp}})
+                                 (di/component {:type ProtoCycleB :provides TestApp :inject {:a TestLogger}})])]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"Circular dependency detected"
+                            (di/create-container registry)))))
+
+  (testing "Показывает namespace ключей в цикле и сохраняет полный путь"
+    (let [registry (di/registry [(di/component {:type DummyRepo
+                                                :provides :app
+                                                :inject {:logger :auth/service}})
+                                 (di/component {:type CycleA
+                                                :provides :auth/service
+                                                :inject {:b :billing/service}})
+                                 (di/component {:type CycleB
+                                                :provides :billing/service
+                                                :inject {:a :auth/service}})])
+          error (try
+                  (di/create-container (into (sorted-map) registry))
+                  nil
+                  (catch clojure.lang.ExceptionInfo error
+                    error))]
+      (is (= "Circular dependency detected: :auth/service -> :billing/service -> :auth/service"
+             (some-> error ex-message)))
+      (is (= {:component :auth/service
+              :chain [:auth/service :billing/service :auth/service]
+              :resolution-path [:app :auth/service :billing/service :auth/service]}
+             (some-> error ex-data))))))
+
 (defn- await-monitor-block [^Thread thread]
   (let [deadline (+ (System/nanoTime) 5000000000)]
     (loop []
@@ -148,56 +192,6 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo
                             #"No component registered"
                             (di/resolve-component container :missing)))))
-
-  (testing "Обнаруживает циклические зависимости и не падает на ключах-протоколах"
-    (let [ab-container (-> [(di/component {:type CycleA :provides :a :inject {:b :b} :scope :singleton})
-                            (di/component {:type CycleB :provides :b :inject {:a :a}})]
-                           di/registry
-                           di/create-container)
-          self-container (-> [(di/component {:type SelfCycle :provides :s :inject {:self :s}})]
-                             di/registry
-                             di/create-container)
-          proto-cycle-container (-> [(di/component {:type ProtoCycleA
-                                                    :provides TestLogger
-                                                    :inject {:b TestApp}})
-                                     (di/component {:type ProtoCycleB
-                                                    :provides TestApp
-                                                    :inject {:a TestLogger}})]
-                                    di/registry
-                                    di/create-container)]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo
-                            #"Circular dependency detected"
-                            (di/resolve-component ab-container :a)))
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo
-                            #"Circular dependency detected"
-                            (di/resolve-component self-container :s)))
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo
-                            #"Circular dependency detected"
-                            (di/resolve-component proto-cycle-container TestApp)))))
-
-  (testing "Показывает namespace ключей в цикле и сохраняет полный путь"
-    (let [container (-> [(di/component {:type DummyRepo
-                                        :provides :app
-                                        :inject {:logger :auth/service}})
-                         (di/component {:type CycleA
-                                        :provides :auth/service
-                                        :inject {:b :billing/service}})
-                         (di/component {:type CycleB
-                                        :provides :billing/service
-                                        :inject {:a :auth/service}})]
-                        di/registry
-                        di/create-container)
-          error (try
-                  (di/resolve-component container :app)
-                  nil
-                  (catch clojure.lang.ExceptionInfo error
-                    error))]
-      (is (= "Circular dependency detected: :auth/service -> :billing/service -> :auth/service"
-             (some-> error ex-message)))
-      (is (= {:component :auth/service
-              :chain [:auth/service :billing/service :auth/service]
-              :resolution-path [:app :auth/service :billing/service :auth/service]}
-             (some-> error ex-data)))))
 
   (testing "Переиспользует singleton в пределах одного ключа и контейнера"
     (let [registry (di/registry [(di/component {:type DummyLogger :provides :logger :scope :singleton})
