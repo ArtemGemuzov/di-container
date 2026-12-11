@@ -57,13 +57,13 @@
                                                            :provides :logger
                                                            :inject [:logger]}))))
 
-  (testing "Запрещает обычные Java-классы и не-defrecord типы в :type"
+  (testing "Требует публичный @Inject конструктор для Java-компонентов"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo
-                          #"Component :type must be a defrecord class"
+                          #"exactly one public @Inject constructor"
                           (di/component {:type String
                                          :provides :java-string})))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo
-                          #"Component :type must be a defrecord class"
+                          #"exactly one public @Inject constructor"
                           (di/component {:type Object
                                          :provides :java-object}))))
 
