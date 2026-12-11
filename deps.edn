@@ -3,7 +3,7 @@
         javax.inject/javax.inject {:mvn/version "1"}}
  :aliases {:example {:extra-paths ["examples"]
                      :main-opts ["-m" "demo.main"]}
-           :java-example {:extra-paths ["examples/java/demo" "target/classes"]
-                          :main-opts ["-m" "main"]}
+           :java-example {:extra-paths ["examples/java/demo"]
+                          :main-opts ["-m" "launch"]}
            :test {:extra-paths ["test"]}
            :demo-test {:extra-paths ["test" "examples" "examples/java/demo" "target/classes"]}}}
