@@ -3,3 +3,5 @@
 .lsp/
 
 /draft/
+/target/
+/examples/java/target/
